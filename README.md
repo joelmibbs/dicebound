@@ -1,13 +1,16 @@
 # Dicebound
 
-An original Android dice roguelike prototype inspired by the strategy and replayability of deckbuilders.
+A small kingdom-building dice strategy game for Android.
 
 ## Features
 
-- Roll five dice and hold selected dice between rolls
-- Poker-style hand scoring
-- Targets that increase each round
-- Relic choices and stacking score bonuses
+- Assign five rolled villagers to buildings each season
+- Balance food, timber, and coins to survive winter
+- Build up to two granaries to lower winter upkeep
+- Send high dice to the Town Hall to earn renown
+- Spend coins to buy extra rerolls
+- Choose relics that change how buildings work
+- Survive five seasons and reach 12 renown
 - Portrait-first Jetpack Compose UI
 
 ## Build

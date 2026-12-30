@@ -4,12 +4,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,17 +34,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,9 +50,10 @@ class MainActivity : ComponentActivity() {
             DiceboundTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF17132A)
+                    color = Ink
                 ) {
-                    val viewModel: DiceboundViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+                    val viewModel: DiceboundViewModel =
+                        androidx.lifecycle.viewmodel.compose.viewModel()
                     DiceboundScreen(viewModel)
                 }
             }
@@ -66,11 +62,13 @@ class MainActivity : ComponentActivity() {
 }
 
 private val Ink = Color(0xFF17132A)
+private val Panel = Color(0xFF29233E)
 private val Cream = Color(0xFFFFF4D6)
 private val Amber = Color(0xFFFFC857)
 private val Coral = Color(0xFFFF6B6B)
 private val Mint = Color(0xFF70D6A3)
 private val Purple = Color(0xFF8F7AEA)
+private val Blue = Color(0xFF76BDEB)
 
 @Composable
 fun DiceboundTheme(content: @Composable () -> Unit) {
@@ -89,119 +87,249 @@ fun DiceboundTheme(content: @Composable () -> Unit) {
     )
 }
 
-data class Die(val value: Int = 1, val selected: Boolean = false)
+enum class Building(val title: String, val hint: String, val color: Color) {
+    FARM("Farm", "Grow food • any die", Mint),
+    SAWMILL("Sawmill", "Cut timber • high dice", Amber),
+    MARKET("Market", "Earn coins • odd dice", Blue),
+    TOWN_HALL("Town Hall", "Gain renown • 5s and 6s", Purple)
+}
+
+data class Die(val value: Int, val assigned: Boolean = false)
 
 data class Relic(val name: String, val description: String, val effect: RelicEffect)
 
-enum class RelicEffect { PLUS_ONE, DOUBLE_EVENS, DOUBLE_PAIRS, LOW_HAND_BONUS }
+enum class RelicEffect { SEED_SATCHEL, IRON_TOOTH, TAX_LEDGER, BELL_CHOIR, COMMON_GROUND }
+
+data class KingdomResources(
+    val food: Int = 5,
+    val timber: Int = 3,
+    val coins: Int = 3
+)
 
 data class GameUiState(
-    val dice: List<Die> = List(5) { Die() },
-    val target: Int = 220,
-    val score: Int = 0,
-    val bestHand: String = "No hand",
-    val handScore: Int = 0,
-    val rollsLeft: Int = 3,
+    val dice: List<Die> = rollDice(),
+    val resources: KingdomResources = KingdomResources(),
+    val selectedDie: Int? = null,
     val rerollsLeft: Int = 2,
-    val round: Int = 1,
-    val relics: List<Relic> = listOf(Relic("Lucky Eight", "Even dice earn 2 bonus", RelicEffect.DOUBLE_EVENS)),
-    val shopChoices: List<Relic>? = null,
-    val gameOver: Boolean = false
+    val purchasedRerolls: Int = 0,
+    val season: Int = 1,
+    val granaries: Int = 0,
+    val health: Int = 3,
+    val renown: Int = 0,
+    val lastAction: String = "A new season begins. Place each villager where they can help most.",
+    val relics: List<Relic> = emptyList(),
+    val relicChoices: List<Relic>? = null,
+    val runEnded: Boolean = false,
+    val victory: Boolean = false
 ) {
-    val progress = (score.toFloat() / target.toFloat()).coerceIn(0f, 1f)
+    val assignedCount: Int get() = dice.count { it.assigned }
+    val goal: Int = 12
+    val winterFoodCost: Int get() = (4 - granaries).coerceAtLeast(2)
+
+    companion object {
+        fun rollDice() = List(5) { Die((1..6).random()) }
+    }
 }
 
 class DiceboundViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(GameUiState())
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
 
-    fun roll() {
-        val state = _uiState.value
-        if (state.rollsLeft <= 0 || state.gameOver) return
-
-        val selectedIndices = state.dice.mapIndexedNotNull { index, die ->
-            if (die.selected) index else null
-        }
-        val shouldKeepAll = selectedIndices.isEmpty()
-        val rerollIndices = if (shouldKeepAll) state.dice.indices.toList() else selectedIndices
-
-        viewModelScope.launch {
-            val rolled = state.dice.mapIndexed { index, die ->
-                if (index in rerollIndices) {
-                    die.copy(value = (1..6).random(), selected = false)
-                } else {
-                    die
-                }
-            }
-            val hand = scoreHand(rolled.map { it.value }, state.relics)
-            val nextRolls = state.rollsLeft - 1
-            val nextScore = state.score + hand.score
-
-            if (nextScore >= state.target) {
-                val choices = relicPool().shuffled().take(3)
-                _uiState.update {
-                    it.copy(
-                        dice = rolled,
-                        score = nextScore,
-                        bestHand = hand.name,
-                        handScore = hand.score,
-                        rollsLeft = nextRolls,
-                        shopChoices = choices
-                    )
-                }
-            } else if (nextRolls == 0) {
-                _uiState.update {
-                    it.copy(
-                        dice = rolled,
-                        score = nextScore,
-                        bestHand = hand.name,
-                        handScore = hand.score,
-                        rollsLeft = 0,
-                        gameOver = true
-                    )
-                }
+    fun selectDie(index: Int) {
+        _uiState.update { state ->
+            if (state.runEnded || state.relicChoices != null || state.dice[index].assigned) {
+                state
             } else {
-                _uiState.update {
-                    it.copy(
-                        dice = rolled,
-                        score = nextScore,
-                        bestHand = hand.name,
-                        handScore = hand.score,
-                        rollsLeft = nextRolls
-                    )
-                }
+                state.copy(selectedDie = if (state.selectedDie == index) null else index)
             }
         }
     }
 
-    fun toggleDie(index: Int) {
+    fun rerollSelected() {
         _uiState.update { state ->
-            if (state.rollsLeft <= 0 || state.shopChoices != null) state
-            else state.copy(dice = state.dice.mapIndexed { i, die ->
-                if (i == index) die.copy(selected = !die.selected) else die
-            })
+            val index = state.selectedDie
+            if (state.runEnded || state.relicChoices != null || index == null ||
+                state.rerollsLeft == 0 || state.dice[index].assigned
+            ) {
+                state
+            } else {
+                val nextDice = state.dice.toMutableList()
+                nextDice[index] = Die((1..6).random())
+                state.copy(
+                    dice = nextDice,
+                    rerollsLeft = state.rerollsLeft - 1,
+                    lastAction = "A villager reconsidered their plans."
+                )
+            }
+        }
+    }
+
+    fun buyReroll() {
+        _uiState.update { state ->
+            if (state.runEnded || state.relicChoices != null || state.resources.coins < 2 ||
+                state.purchasedRerolls >= 2 || state.assignedCount == state.dice.size
+            ) {
+                state
+            } else {
+                state.copy(
+                    resources = state.resources.copy(coins = state.resources.coins - 2),
+                    rerollsLeft = state.rerollsLeft + 1,
+                    purchasedRerolls = state.purchasedRerolls + 1,
+                    lastAction = "The market found another chance to change fate."
+                )
+            }
+        }
+    }
+
+    fun buildGranary() {
+        _uiState.update { state ->
+            if (state.runEnded || state.relicChoices != null || state.granaries >= 2 ||
+                state.resources.timber < 3 || state.resources.coins < 2
+            ) {
+                state
+            } else {
+                state.copy(
+                    resources = state.resources.copy(
+                        timber = state.resources.timber - 3,
+                        coins = state.resources.coins - 2
+                    ),
+                    granaries = state.granaries + 1,
+                    lastAction = "Granary built! Winter needs one less food."
+                )
+            }
+        }
+    }
+
+    fun assignSelected(building: Building) {
+        _uiState.update { state ->
+            val index = state.selectedDie
+            if (state.runEnded || state.relicChoices != null || index == null ||
+                state.dice[index].assigned
+            ) {
+                state
+            } else {
+                resolveAssignment(state, index, building)
+            }
+        }
+    }
+
+    private fun resolveAssignment(state: GameUiState, index: Int, building: Building): GameUiState {
+        val die = state.dice[index]
+        var food = state.resources.food
+        var timber = state.resources.timber
+        var coins = state.resources.coins
+        var renown = state.renown
+        var action: String
+
+        when (building) {
+            Building.FARM -> {
+                var gained = (die.value + 1) / 2
+                if (RelicEffect.SEED_SATCHEL in state.relics.map { it.effect } && die.value % 2 == 1) {
+                    gained += 1
+                }
+                food += gained
+                action = "Farm: +$gained food"
+            }
+            Building.SAWMILL -> {
+                var gained = (die.value + 1) / 2
+                if (RelicEffect.IRON_TOOTH in state.relics.map { it.effect } && die.value >= 4) {
+                    gained += 1
+                }
+                timber += gained
+                action = "Sawmill: +$gained timber"
+            }
+            Building.MARKET -> {
+                var gained = if (die.value % 2 == 1) (die.value + 1) / 2 else 1
+                if (RelicEffect.TAX_LEDGER in state.relics.map { it.effect } && die.value == 6) {
+                    gained += 2
+                }
+                coins += gained
+                action = "Market: +$gained coins"
+            }
+            Building.TOWN_HALL -> {
+                var gained = when (die.value) {
+                    6 -> 3
+                    5 -> 2
+                    else -> 0
+                }
+                if (RelicEffect.BELL_CHOIR in state.relics.map { it.effect } && die.value % 2 == 0) {
+                    gained += 1
+                }
+                renown += gained
+                action = if (gained > 0) "Town Hall: +$gained renown" else "Town Hall: no renown this time"
+            }
+        }
+
+        if (RelicEffect.COMMON_GROUND in state.relics.map { it.effect } &&
+            state.dice.count { it.assigned } >= 2
+        ) {
+            food += 1
+            action += " • Common Ground: +1 food"
+        }
+
+        val nextDice = state.dice.toMutableList()
+        nextDice[index] = die.copy(assigned = true)
+        return state.copy(
+            dice = nextDice,
+            resources = KingdomResources(food = food, timber = timber, coins = coins),
+            renown = renown,
+            selectedDie = null,
+            lastAction = action
+        )
+    }
+
+    fun resolveWinter() {
+        _uiState.update { state ->
+            if (state.runEnded || state.relicChoices != null || state.assignedCount < state.dice.size) {
+                state
+            } else {
+                val fed = state.resources.food >= state.winterFoodCost
+                val nextHealth = state.health - if (fed) 0 else 1
+                val foodAfterUpkeep = (state.resources.food - state.winterFoodCost).coerceAtLeast(0)
+                val winterNote = if (fed) "The kingdom made it through winter." else "Short on food! The kingdom lost a heart."
+
+                if (nextHealth <= 0) {
+                    state.copy(
+                        resources = state.resources.copy(food = foodAfterUpkeep),
+                        health = 0,
+                        runEnded = true,
+                        victory = false,
+                        lastAction = "$winterNote Your kingdom fell."
+                    )
+                } else if (state.season >= 5) {
+                    val won = state.renown >= state.goal
+                    state.copy(
+                        resources = state.resources.copy(food = foodAfterUpkeep),
+                        health = nextHealth,
+                        runEnded = true,
+                        victory = won,
+                        lastAction = if (won) "$winterNote Your kingdom is remembered for ages!" else "$winterNote The final season ends; your kingdom needs more renown."
+                    )
+                } else {
+                    state.copy(
+                        resources = state.resources.copy(food = foodAfterUpkeep),
+                        health = nextHealth,
+                        season = state.season + 1,
+                        dice = GameUiState.rollDice(),
+                        selectedDie = null,
+                        rerollsLeft = 2,
+                        purchasedRerolls = 0,
+                        relicChoices = relicPool().shuffled().take(3),
+                        lastAction = winterNote
+                    )
+                }
+            }
         }
     }
 
     fun chooseRelic(relic: Relic) {
         _uiState.update { state ->
-            if (state.shopChoices == null) state
-            else {
-                val nextRound = state.round + 1
-                val nextTarget = (state.target * 1.28f).toInt()
-                state.copy(
-                    target = nextTarget,
-                    score = 0,
-                    rollsLeft = 3,
-                    rerollsLeft = 2,
-                    round = nextRound,
-                    relics = (state.relics + relic).take(6),
-                    shopChoices = null,
-                    bestHand = "No hand",
-                    handScore = 0,
-                    dice = List(5) { Die() }
-                )
-            }
+            if (state.relicChoices == null || relic !in state.relicChoices) state
+            else state.copy(
+                relics = state.relics + relic,
+                relicChoices = null,
+                lastAction = "${relic.name} joins your kingdom."
+            )
         }
     }
 
@@ -210,67 +338,12 @@ class DiceboundViewModel : ViewModel() {
     }
 
     private fun relicPool() = listOf(
-        Relic("Golden Pip", "Every die scores +1", RelicEffect.PLUS_ONE),
-        Relic("Pair Engine", "Pairs earn an extra 20", RelicEffect.DOUBLE_PAIRS),
-        Relic("Small Numbers", "Hands with 1-3 earn +30", RelicEffect.LOW_HAND_BONUS),
-        Relic("Lucky Eight", "Even dice earn 2 bonus", RelicEffect.DOUBLE_EVENS)
+        Relic("Seed Satchel", "Odd dice at the Farm grow +1 food.", RelicEffect.SEED_SATCHEL),
+        Relic("Iron Tooth", "Dice 4-6 at the Sawmill cut +1 timber.", RelicEffect.IRON_TOOTH),
+        Relic("Tax Ledger", "A 6 at the Market earns +2 extra coins.", RelicEffect.TAX_LEDGER),
+        Relic("Bell Choir", "Even dice at the Town Hall add +1 renown.", RelicEffect.BELL_CHOIR),
+        Relic("Common Ground", "After your second placement, each worker adds +1 food.", RelicEffect.COMMON_GROUND)
     )
-
-    private data class Hand(val name: String, val score: Int)
-
-    private fun scoreHand(values: List<Int>, relics: List<Relic>): Hand {
-        val counts = values.groupingBy { it }.eachCount()
-        val sortedCounts = counts.values.sortedDescending()
-        val sum = values.sum()
-
-        var name: String
-        var baseScore: Int
-        when {
-            sortedCounts.size == 1 -> {
-                name = "Five of a Kind"
-                baseScore = 120
-            }
-            sortedCounts == listOf(4, 1) -> {
-                name = "Four of a Kind"
-                baseScore = 95
-            }
-            sortedCounts == listOf(3, 2) -> {
-                name = "Full House"
-                baseScore = 80
-            }
-            sortedCounts == listOf(3, 1, 1) -> {
-                name = "Three of a Kind"
-                baseScore = 65
-            }
-            sortedCounts.take(2).all { it == 2 } -> {
-                name = "Two Pair"
-                baseScore = 45
-            }
-            sortedCounts.contains(2) -> {
-                name = "Pair"
-                baseScore = 25
-            }
-            values.distinct().size == 5 && (values.maxOrNull()!! - values.minOrNull()!! == 4) -> {
-                name = "Straight"
-                baseScore = 55
-            }
-            else -> {
-                name = "High Dice"
-                baseScore = 10
-            }
-        }
-
-        var score = baseScore + sum
-        relics.forEach { relic ->
-            when (relic.effect) {
-                RelicEffect.PLUS_ONE -> score += values.size
-                RelicEffect.DOUBLE_EVENS -> score += values.count { it % 2 == 0 } * 2
-                RelicEffect.DOUBLE_PAIRS -> if (sortedCounts.contains(2)) score += 20
-                RelicEffect.LOW_HAND_BONUS -> if (values.all { it <= 3 }) score += 30
-            }
-        }
-        return Hand(name, score)
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -290,24 +363,14 @@ fun DiceboundScreen(viewModel: DiceboundViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "DICEBOUND",
-                color = Amber,
-                fontWeight = FontWeight.Black,
-                fontSize = 20.sp
-            )
-            Text(
-                text = "ROUND ${state.round}",
-                color = Cream,
-                fontWeight = FontWeight.Bold
-            )
+            Text("LITTLE KINGDOM", color = Amber, fontWeight = FontWeight.Black, fontSize = 20.sp)
+            Text("SEASON ${state.season} / 5", color = Cream, fontWeight = FontWeight.Bold)
         }
-
         Spacer(Modifier.height(12.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF29233E)),
+            colors = CardDefaults.cardColors(containerColor = Panel),
             shape = RoundedCornerShape(18.dp)
         ) {
             Column(Modifier.padding(14.dp)) {
@@ -315,162 +378,177 @@ fun DiceboundScreen(viewModel: DiceboundViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("SCORE", color = Cream.copy(alpha = 0.72f), fontWeight = FontWeight.Bold)
-                    Text("${state.score} / ${state.target}", color = Cream, fontWeight = FontWeight.Black)
-                }
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp),
-                    shape = RoundedCornerShape(50),
-                    color = Ink
-                ) {
-                    Row(Modifier.fillMaxWidth()) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth(state.progress)
-                                .height(10.dp),
-                            shape = RoundedCornerShape(50),
-                            color = Mint
-                        ) {}
-                    }
+                    ResourceLabel("🍎", "${state.resources.food}", "Food", Mint)
+                    ResourceLabel("🪵", "${state.resources.timber}", "Timber", Amber)
+                    ResourceLabel("✦", "${state.resources.coins}", "Coins", Blue)
+                    ResourceLabel("♥", "${state.health}", "Hearts", Coral)
+                    ResourceLabel("✧", "${state.renown}/${state.goal}", "Renown", Purple)
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(
+                Text(
+                    "Winter needs ${state.winterFoodCost} food. Earn ${state.goal} renown by the end of Season 5.",
+                    color = Cream.copy(alpha = 0.72f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "VILLAGERS  •  ${state.assignedCount}/${state.dice.size} PLACED",
+            color = Cream,
+            fontWeight = FontWeight.Black,
+            fontSize = 14.sp
+        )
+        Spacer(Modifier.height(6.dp))
+        Text("Choose a die, then send them to a building.", color = Cream.copy(alpha = 0.68f), fontSize = 12.sp)
+        Spacer(Modifier.height(10.dp))
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center
+        ) {
+            state.dice.forEachIndexed { index, die ->
+                VillagerDie(
+                    die = die,
+                    selected = state.selectedDie == index,
+                    onClick = { viewModel.selectDie(index) }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("${state.rerollsLeft} rerolls left", color = Cream.copy(alpha = 0.66f), fontSize = 12.sp)
+            Spacer(Modifier.width(10.dp))
+            OutlinedButton(
+                onClick = viewModel::rerollSelected,
+                enabled = state.selectedDie != null && state.rerollsLeft > 0 && !state.runEnded,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text("Reroll selected")
+            }
+            Spacer(Modifier.width(6.dp))
+            OutlinedButton(
+                onClick = viewModel::buyReroll,
+                enabled = state.resources.coins >= 2 && state.purchasedRerolls < 2 &&
+                    state.assignedCount < state.dice.size && !state.runEnded && state.relicChoices == null,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text("Buy reroll · 2 coins")
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text("YOUR BUILDINGS", color = Cream, fontWeight = FontWeight.Black, fontSize = 14.sp)
+        Spacer(Modifier.height(8.dp))
+        Building.entries.forEach { building ->
+            BuildingCard(
+                building = building,
+                enabled = state.selectedDie != null && !state.runEnded && state.relicChoices == null,
+                onClick = { viewModel.assignSelected(building) }
+            )
+            Spacer(Modifier.height(7.dp))
+        }
+
+        OutlinedButton(
+            onClick = viewModel::buildGranary,
+            enabled = state.granaries < 2 && state.resources.timber >= 3 &&
+                state.resources.coins >= 2 && !state.runEnded && state.relicChoices == null,
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, Amber.copy(alpha = 0.8f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Cream)
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Build Granary (${state.granaries}/2)", fontWeight = FontWeight.Black)
+                Text("3 timber + 2 coins • reduce winter food need by 1", fontSize = 10.sp)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Panel),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text(
+                state.lastAction,
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                color = Cream,
+                fontSize = 13.sp
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        when {
+            state.relicChoices != null -> {
+                Text("A GIFT FOR THE KINGDOM", color = Amber, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                Spacer(Modifier.height(8.dp))
+                state.relicChoices.forEach { relic ->
+                    RelicChoice(relic) { viewModel.chooseRelic(relic) }
+                    Spacer(Modifier.height(7.dp))
+                }
+            }
+            state.runEnded -> {
+                Text(
+                    if (state.victory) "YOUR KINGDOM THRIVES" else "THE KINGDOM FELL",
+                    color = if (state.victory) Mint else Coral,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 21.sp
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = viewModel::reset) { Text("Begin a New Kingdom") }
+            }
+            state.assignedCount == state.dice.size -> {
+                Button(
+                    onClick = viewModel::resolveWinter,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    colors = ButtonDefaults.buttonColors(containerColor = Amber)
                 ) {
-                    Text("${state.bestHand}", color = Amber, fontWeight = FontWeight.Bold)
-                    Text("+${state.handScore}", color = Mint, fontWeight = FontWeight.Black)
+                    Text("Face the Winter", color = Ink, fontWeight = FontWeight.Black)
                 }
             }
         }
 
-        Spacer(Modifier.height(18.dp))
-
-        if (state.shopChoices != null) {
-            Text(
-                "CHOOSE A RELIC",
-                color = Cream,
-                fontWeight = FontWeight.Black,
-                fontSize = 20.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            state.shopChoices!!.forEach { relic ->
-                RelicChoice(relic) { viewModel.chooseRelic(relic) }
-                Spacer(Modifier.height(8.dp))
-            }
-        } else if (state.gameOver) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Coral.copy(alpha = 0.18f)),
-                border = BorderStroke(1.dp, Coral),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text("RUN ENDED", color = Coral, fontWeight = FontWeight.Black, fontSize = 24.sp)
-                    Text("${state.round} rounds • ${state.score} final score", color = Cream)
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = viewModel::reset) { Text("Try Again") }
-                }
-            }
-        } else {
-            Text(
-                "Tap dice to hold",
-                color = Cream.copy(alpha = 0.7f),
-                fontSize = 14.sp
-            )
-            Spacer(Modifier.height(10.dp))
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                maxItemsInEachRow = 5
-            ) {
-                state.dice.forEachIndexed { index, die ->
-                    DieView(die = die) { viewModel.toggleDie(index) }
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = viewModel::reset,
-                    modifier = Modifier.weight(1f),
-                    border = BorderStroke(1.dp, Cream.copy(alpha = 0.4f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Cream)
-                ) {
-                    Text("Reset")
-                }
-                Button(
-                    onClick = viewModel::roll,
-                    enabled = state.rollsLeft > 0,
-                    modifier = Modifier.weight(2f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Amber)
-                ) {
-                    Text(
-                        "Roll (${state.rollsLeft})",
-                        color = Ink,
-                        fontWeight = FontWeight.Black
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-
-            Text(
-                "RELICS",
-                color = Cream.copy(alpha = 0.72f),
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(8.dp))
+        if (state.relics.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            Text("KINGDOM RELICS", color = Purple, fontWeight = FontWeight.Black, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
             state.relics.forEach { relic ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 6.dp),
-                    colors = CardDefaults.cardColors(containerColor = Purple.copy(alpha = 0.16f)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("◆", color = Purple, fontSize = 18.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text(relic.name, color = Cream, fontWeight = FontWeight.Bold)
-                            Text(relic.description, color = Cream.copy(alpha = 0.66f), fontSize = 12.sp)
-                        }
-                    }
-                }
+                Text(
+                    "${relic.name} — ${relic.description}",
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    color = Cream.copy(alpha = 0.8f),
+                    fontSize = 12.sp
+                )
             }
         }
     }
 }
 
 @Composable
-fun DieView(die: Die, onClick: () -> Unit) {
+private fun ResourceLabel(icon: String, value: String, label: String, color: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("$icon $value", color = color, fontWeight = FontWeight.Black, fontSize = 15.sp)
+        Text(label, color = Cream.copy(alpha = 0.66f), fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun VillagerDie(die: Die, selected: Boolean, onClick: () -> Unit) {
+    val background = when {
+        die.assigned -> Color(0xFF39334B)
+        selected -> Amber
+        else -> Cream
+    }
     Card(
         onClick = onClick,
-        modifier = Modifier
-            .padding(3.dp)
-            .size(62.dp),
+        modifier = Modifier.padding(4.dp).size(58.dp),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (die.selected) Amber else Cream
-        ),
-        border = if (die.selected) BorderStroke(3.dp, Mint) else null
+        colors = CardDefaults.cardColors(containerColor = background),
+        border = if (selected) BorderStroke(3.dp, Mint) else null
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -478,37 +556,61 @@ fun DieView(die: Die, onClick: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = die.value.toString(),
-                color = Ink,
+                text = if (die.assigned) "✓" else die.value.toString(),
+                color = if (die.assigned) Cream.copy(alpha = 0.45f) else Ink,
                 fontWeight = FontWeight.Black,
-                fontSize = 28.sp
+                fontSize = 25.sp
             )
-            if (die.selected) {
-                Text("HELD", color = Ink, fontSize = 8.sp, fontWeight = FontWeight.Black)
+            if (die.assigned) {
+                Text("PLACED", color = Cream.copy(alpha = 0.5f), fontSize = 7.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
 @Composable
-fun RelicChoice(relic: Relic, onClick: () -> Unit) {
+private fun BuildingCard(building: Building, enabled: Boolean, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(72.dp),
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().height(62.dp),
+        shape = RoundedCornerShape(13.dp),
+        border = BorderStroke(1.dp, building.color.copy(alpha = 0.8f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = building.color.copy(alpha = 0.1f),
+            contentColor = Cream,
+            disabledContentColor = Cream.copy(alpha = 0.4f)
+        )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(horizontalAlignment = Alignment.Start) {
+                Text(building.title, color = building.color, fontWeight = FontWeight.Black)
+                Text(building.hint, color = Cream.copy(alpha = 0.68f), fontSize = 11.sp)
+            }
+            Text("ASSIGN →", color = Cream.copy(alpha = 0.8f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun RelicChoice(relic: Relic, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().height(68.dp),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, Purple),
         colors = ButtonDefaults.outlinedButtonColors(containerColor = Purple.copy(alpha = 0.12f))
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalAlignment = Alignment.Start
         ) {
             Text(relic.name, color = Cream, fontWeight = FontWeight.Black)
-            Text(relic.description, color = Cream.copy(alpha = 0.72f), fontSize = 12.sp)
+            Text(relic.description, color = Cream.copy(alpha = 0.72f), fontSize = 11.sp)
         }
     }
 }
