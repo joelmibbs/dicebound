@@ -15,8 +15,17 @@ A small kingdom-building dice strategy game for Android.
 
 ## Build
 
-Requires Android Studio, JDK 17, and an Android SDK at API 35.
+Android Studio is not required. You need JDK 17 and the Android SDK command-line
+tools. Set `ANDROID_HOME` to your SDK directory (or configure the SDK through
+`local.properties`), then install the project SDK packages and accept the
+licenses:
 
 ```bash
+sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+sdkmanager --licenses
 ./gradlew assembleDebug
 ```
+
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The
+GitHub Actions workflow also builds this APK on pushes, pull requests, and
+manual runs, and uploads it as an artifact.
